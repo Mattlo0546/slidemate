@@ -128,7 +128,7 @@ The demos use an original sample lecture. Tutor answers were generated with Clau
 
 **On Windows:** Windows 10 or 11 (64-bit) with Microsoft Edge, which Windows includes. Lecture transcription uses Whisper (faster-whisper, about 1 GB to download once) on 64-bit Intel or AMD PCs. AirDrop is Mac-only, so **Send to iPad** becomes **Copy slide** (the picture goes to the clipboard and Pictures\SlideMate). Claude, ChatGPT, Cursor and Ollama can be set up from the app. Gemini (Antigravity) and Grok have no Windows installer yet, and snipping the chat is Mac-only for now.
 
-> **Release status:** **v0.7.1** keeps Claude's model list up to date by itself and fixes a stuck Claude sign-in. **v0.7.0** added diagrams and interactive demos in the chat, **Quiz me** on each slide, and suggested questions. [Release notes](https://github.com/Mattlo0546/slidemate/releases) show what is in each download. [Build from source](docs/getting-started.md#build-from-source) for the latest code.
+> **Release status:** **v0.8.0** brings SlideMate to Windows 10 and 11. **v0.7.1** keeps Claude's model list up to date by itself and fixes a stuck Claude sign-in. **v0.7.0** added diagrams and interactive demos in the chat, **Quiz me** on each slide, and suggested questions. [Release notes](https://github.com/Mattlo0546/slidemate/releases) show what is in each download. [Build from source](docs/getting-started.md#build-from-source) for the latest code.
 
 [Installation and first launch →](docs/getting-started.md) · [AI accounts and local models →](docs/getting-started.md#choose-your-ai) · [University setup →](docs/getting-started.md#connect-your-university)
 
