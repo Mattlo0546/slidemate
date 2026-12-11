@@ -13,8 +13,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Mattlo0546/slidemate/releases/latest"><img src="https://img.shields.io/github/v/release/Mattlo0546/slidemate?style=flat-square&amp;label=Download%20for%20Mac&amp;color=4469f5" alt="Download the latest SlideMate release"></a>
+  <a href="https://github.com/Mattlo0546/slidemate/releases/latest"><img src="https://img.shields.io/github/v/release/Mattlo0546/slidemate?style=flat-square&amp;label=Download%20for%20Mac%20%26%20Windows&amp;color=4469f5" alt="Download the latest SlideMate release"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-20242b?style=flat-square&amp;logo=apple" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/Windows-10%20%26%2011-20242b?style=flat-square" alt="Windows 10 and 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Free%20%26%20open%20source-MIT-20242b?style=flat-square" alt="Free and open source, MIT license"></a>
 </p>
 
@@ -28,7 +29,7 @@
 
 > **Try it in a minute:** **[download the latest release](https://github.com/Mattlo0546/slidemate/releases/latest)** → drag SlideMate to Applications and open it ([first-launch help](docs/getting-started.md#first-launch)) → sign in with Claude, ChatGPT or another supported AI, open a lecture PDF and press <kbd>E</kbd> to have the slide explained.
 
-**SlideMate is a free, open-source macOS study app that brings an AI slide tutor, university slide downloads, one-click AirDrop to iPad, lecture transcription, and spaced-repetition flashcards into one workflow.** The tutor uses the lecture deck, the slide in front of you, and available lecture notes to explain what you are studying. Sign in with a supported AI account—there is **no additional SlideMate subscription or API key to buy**. Your provider's access rules and usage limits still apply; a local Ollama model is another option.
+**SlideMate is a free, open-source study app for macOS and Windows that brings an AI slide tutor, university slide downloads, one-click AirDrop to iPad, lecture transcription, and spaced-repetition flashcards into one workflow.** The tutor uses the lecture deck, the slide in front of you, and available lecture notes to explain what you are studying. Sign in with a supported AI account—there is **no additional SlideMate subscription or API key to buy**. Your provider's access rules and usage limits still apply; a local Ollama model is another option.
 
 The point is convenience: fewer downloads to organise, fewer windows to juggle, and less work turning a lecture into something you can revise.
 
@@ -119,9 +120,13 @@ The demos use an original sample lecture. Tutor answers were generated with Clau
 3. **Choose your AI and sign in.** The welcome flow helps install and connect supported providers. You do not need a separate SlideMate account.
 4. **Connect your university or open a PDF.** Let SlideMate pull and organise your course materials, then open a slide and start asking questions.
 
+**On Windows:** download **SlideMate-…-Windows-Setup.exe** from the same release and run it. It installs for your user only (no administrator password) and adds SlideMate to the Start menu. If Windows SmartScreen says it protected your PC, choose **More info → Run anyway** (the installer isn't code-signed yet). SlideMate opens in its own window (Microsoft Edge in app mode) and updates itself from the releases.
+
 > **Opening it for the first time?** The current download is not Apple-notarised, so macOS may ask you to approve SlideMate before the welcome screen can appear. Only approve a copy you trust from [this repository's releases](https://github.com/Mattlo0546/slidemate/releases). If **Open Anyway** is missing, try opening SlideMate once more, then return to Settings.
 
 **Requirements:** macOS 13 or later, on Apple Silicon or Intel. Local audio transcription requires **Apple Silicon** and the Parakeet model download. iPad auto-select requires the AirDrop helper's Accessibility permission and your device name.
+
+**On Windows:** Windows 10 or 11 (64-bit) with Microsoft Edge, which Windows includes. Lecture transcription uses Whisper (faster-whisper, about 1 GB to download once) on 64-bit Intel or AMD PCs. AirDrop is Mac-only, so **Send to iPad** becomes **Copy slide** (the picture goes to the clipboard and Pictures\SlideMate). Claude, ChatGPT, Cursor and Ollama can be set up from the app. Gemini (Antigravity) and Grok have no Windows installer yet, and snipping the chat is Mac-only for now.
 
 > **Release status:** **v0.7.1** keeps Claude's model list up to date by itself and fixes a stuck Claude sign-in. **v0.7.0** added diagrams and interactive demos in the chat, **Quiz me** on each slide, and suggested questions. [Release notes](https://github.com/Mattlo0546/slidemate/releases) show what is in each download. [Build from source](docs/getting-started.md#build-from-source) for the latest code.
 
@@ -203,6 +208,7 @@ SlideMate combines a **Swift/AppKit macOS shell**, a **local Python service**, a
 | **Study-skill question suggestions** | A router picks the subject's study skills; one light-model call reviews them and writes the questions, validated with one retry. Adapted from [Agentcomplete](https://github.com/Mattlo0546/Agentcomplete). | [suggest.py](server/suggest.py), [skills.py](server/skills.py) |
 | **Revision driven by study activity** | Finished lecture notes trigger cards; later tutor questions can add targeted cards. FSRS-5 maintains review state. | [flashcards.py](server/flashcards.py) |
 | **Native Mac integration** | A Swift shell owns the local process, file opening and updates; a separate helper handles AirDrop recipient selection. | [main.swift](macos/SlideMate/main.swift), [airdrop.swift](macos/AirDrop/airdrop.swift) |
+| **Windows from the same code** | One module holds every OS difference (clipboard, sleep, Recycle Bin, PDF text, consoles); a launcher runs the bundled Python server in an Edge app window, and Whisper replaces Parakeet. | [plat.py](server/plat.py), [launcher.pyw](windows/launcher.pyw), [SlideMate.iss](windows/SlideMate.iss) |
 
 **[Read the architecture deep dive →](docs/architecture.md)** — component map, tutor sequence, lecture pipeline, persistence, trust boundaries and trade-offs. The goal is an inspectable system: follow a student action through the code to the saved result.
 
@@ -239,7 +245,7 @@ Yes. The ask box suggests questions for each slide, follow-ups after each answer
 Cards use the lecture slides, available notes, exam hints and your tutor questions. After a revision conversation goes quiet, SlideMate can add cards about what you asked. Review in the app with FSRS or export Anki-compatible text. Generated cards remain editable.
 
 ### Is there an iPad, Windows or Linux version?
-The app runs on macOS 13+. iPad is a destination for slides and snips; there is no standalone SlideMate iPad app in this repository. Windows and Linux are not currently supported.
+The app runs on macOS 13+ and on Windows 10 and 11 (64-bit). iPad is a destination for slides and snips; there is no standalone SlideMate iPad app in this repository. Linux is not currently supported.
 
 ## Build, explore, contribute
 

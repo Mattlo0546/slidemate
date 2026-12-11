@@ -13,7 +13,9 @@ from pathlib import Path
 
 import config
 import library as lib
+import plat
 import providers
+import tools
 
 HOME = Path.home()
 LECTURES = config.LECTURES
@@ -26,8 +28,8 @@ def FFMPEG():
 
 
 def tools_status():
-    """Recording needs ffmpeg + parakeet-mlx (Apple Silicon). Importing transcripts needs neither."""
-    return {"ffmpeg": bool(config.which("ffmpeg")), "parakeet": bool(config.which("parakeet-mlx")),
+    """Recording needs ffmpeg + a speech-to-text engine (tools.py). Importing transcripts needs neither."""
+    return {"ffmpeg": bool(config.which("ffmpeg")), "parakeet": bool(tools.speech_exe()),
             "install": "Settings → Lecture recording → Install"}
 
 
@@ -35,7 +37,7 @@ def audio_path(lid):
     return ldir(lid) / load_meta(lid).get("audio", "audio.webm")
 
 _locks = {}
-_caffeinate = {}
+_caffeinate = {}  # lid -> keep-awake handle (.terminate())
 
 
 def _lock(lid):
@@ -92,8 +94,8 @@ def start(path, ext="webm"):
               audio="audio." + ("mp4" if ext == "mp4" else "webm"))
     lib._save(ldir(lid) / "events.json", [])
     lib._save(ldir(lid) / "live.json", [])
-    # Keep the Mac awake while recording (lid open, screen may dim).
-    _caffeinate[lid] = subprocess.Popen(["caffeinate", "-i", "-s"])
+    # Keep the computer awake while recording (lid open, screen may dim).
+    _caffeinate[lid] = plat.keep_awake()
     threading.Thread(target=_live_loop, args=(lid,), daemon=True).start()
     return lid
 
@@ -151,8 +153,7 @@ def _transcribe(audio, offset, start_at):
     work = Path(audio).parent / f"tmp-{uuid.uuid4().hex[:6]}"
     work.mkdir()
     try:
-        parakeet = config.which("parakeet-mlx")
-        if not parakeet:
+        if not tools.speech_exe():
             raise RuntimeError("Speech-to-text isn't installed yet: " + tools_status()["install"])
         # Decode to 16 kHz mono WAV, split into pieces in the same pass. Parakeet holds a whole file in memory
         # (a 95-minute lecture took ~5 GB and crawled on a busy 16 GB Mac); 15-minute pieces stay well under 1 GB.
@@ -163,15 +164,14 @@ def _transcribe(audio, offset, start_at):
                 str(work / "seg%03d.wav")]
         subprocess.run(cmd, check=True, timeout=1800, env=ENV)
         segs = sorted(work.glob("seg*.wav"))
-        # One Parakeet process for all pieces, so the model loads once.
-        subprocess.run([parakeet, *map(str, segs), "--output-format", "json", "--output-dir", str(work)],
-                       check=True, capture_output=True, timeout=7200, env=ENV)
+        # One speech-to-text process for all pieces, so the model loads once.
+        subprocess.run(tools.speech_cmd(segs, work), check=True, capture_output=True, timeout=7200, env=ENV)
         out = []
         for i, seg in enumerate(segs):
-            data = json.loads(seg.with_suffix(".json").read_text())
+            data = json.loads(seg.with_suffix(".json").read_text(encoding="utf-8"))
             base = offset + i * SEGMENT
-            out += [{"start": round(x["start"] + base, 2), "end": round(x["end"] + base, 2), "text": x["text"].strip()}
-                    for x in data.get("sentences", []) if x.get("text", "").strip()]
+            out += [{"start": round(x["start"] + base, 2), "end": round(x["end"] + base, 2), "text": x["text"]}
+                    for x in tools.speech_sentences(data)]
         return out
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -536,6 +536,11 @@ HEARTBEAT = {}
 
 def heartbeat(lid):
     HEARTBEAT[lid] = time.time()
+
+
+def recording_now():
+    """Is a window recording a lecture right now (heartbeat in the last minute)?"""
+    return any(time.time() - t < 60 and load_meta(lid).get("status") == "recording" for lid, t in list(HEARTBEAT.items()))
 
 
 def _abandon(lid, ended, note):

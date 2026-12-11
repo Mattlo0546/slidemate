@@ -26,6 +26,7 @@ import lecture
 import recordings
 import library as lib
 import mcp
+import plat
 import providers
 import skills
 import suggest
@@ -103,19 +104,12 @@ def parse_data_url(url):
 
 
 def to_jpeg(raw, max_side=1568):
-    """Any image macOS can read (HEIC from an iPhone, TIFF, ...) -> JPEG bytes with the longest side capped."""
+    """Any image the system can read (HEIC from an iPhone, TIFF, ...) -> JPEG bytes with the longest side capped."""
     with tempfile.TemporaryDirectory(dir=config.WORK) as tmp:
         src, out = Path(tmp) / "in", Path(tmp) / "out.jpg"
         src.write_bytes(raw)
-        info = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(src)],
-                              capture_output=True, text=True, timeout=30).stdout
-        dims = [int(x) for x in re.findall(r"pixel(?:Width|Height):\s*(\d+)", info)]
-        if not dims:
+        if not plat.image_to_jpeg(src, out, max_side):
             return None
-        cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85"]
-        if max(dims) > max_side:
-            cmd += ["-Z", str(max_side)]
-        subprocess.run(cmd + [str(src), "--out", str(out)], capture_output=True, timeout=60)
         return out.read_bytes() if out.exists() else None
 
 
@@ -133,8 +127,7 @@ def save_chat_image(media_type, b64):
 
 
 def copy_image_to_clipboard(png_path):
-    script = f'set the clipboard to (read (POSIX file "{png_path}") as «class PNGf»)'
-    subprocess.run(["osascript", "-e", script], timeout=15, capture_output=True)
+    return plat.copy_png(png_path)
 
 
 def _helper_status_file():
@@ -188,6 +181,8 @@ def airdrop(png_path, device):
 
 
 def _airdrop_once(png_path, device):
+    if not plat.IS_MAC:
+        return {"state": "failed", "error": "AirDrop needs a Mac"}
     helper = config.helper_app()
     if not helper:
         return {"state": "failed", "error": "AirDrop helper not built (run scripts/build-app.sh)"}
@@ -210,7 +205,7 @@ def _airdrop_once(png_path, device):
 
 
 def helper_trust(prompt=False):
-    helper = config.helper_app()
+    helper = config.helper_app() if plat.IS_MAC else None
     if not helper:
         return None
     status = _helper_status_file()
@@ -226,9 +221,7 @@ def helper_trust(prompt=False):
 
 def pick_folder():
     """Native folder picker (works whether the UI runs in the Mac app or a browser)."""
-    script = 'POSIX path of (choose folder with prompt "Choose the folder that holds your course folders")'
-    p = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=600)
-    return p.stdout.strip().rstrip("/") or None
+    return plat.pick_folder()
 
 
 def status(only=None):
@@ -237,8 +230,9 @@ def status(only=None):
     which = {n: p for n, p in providers.PROVIDERS.items() if not only or n in only} or providers.PROVIDERS
     with ThreadPoolExecutor(len(which)) as pool:  # each check runs a CLI, so do them at once
         checks = {n: pool.submit(p.status) for n, p in which.items()}
-    return {"providers": {n: f.result() for n, f in checks.items()}, "provider": cfg["provider"],
-            "recording": lecture.tools_status(), "pdftools": bool(config.which("pdftotext")),
+    return {"providers": {n: {**f.result(), "available": providers.available(n)} for n, f in checks.items()},
+            "provider": cfg["provider"],
+            "recording": lecture.tools_status(), "pdftools": plat.pdf_tools(config.which), "platform": plat.NAME,
             "helper": bool(config.helper_app()), "data_dir": str(config.DATA)}
 
 
@@ -363,6 +357,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not re.fullmatch(r"[0-9a-f]{20}\.(jpg|png|gif|webp)", name) or not f.is_file():
                     return self._json({"error": "not found"}, 404)
                 return self._file(f, MIME[f.suffix])
+            if u.path == "/api/lectures/active":
+                return self._json({"recording": lecture.recording_now()})
             if u.path == "/api/lectures":
                 return self._json(lecture.list_for_deck(arg("path")))
             if u.path == "/api/lectures/all":
@@ -570,9 +566,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"trusted": helper_trust(True)})
         if p == "/api/reveal":
             target = os.path.expanduser(body.get("path", ""))
-            if os.path.exists(target):
-                subprocess.run(["open", target] if body.get("open") and os.path.isdir(target) else ["open", "-R", target])
-            return self._json({"ok": os.path.exists(target)})
+            if target and os.path.exists(target):
+                plat.reveal(target, open_dir=bool(body.get("open")))
+            return self._json({"ok": bool(target) and os.path.exists(target)})
         if p == "/api/lecture/start":
             return self._json({"id": lecture.start(body["path"], body.get("ext", "webm"))})
         if p == "/api/lecture/heartbeat":
@@ -612,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
             readme = skills.USER / "README.txt"
             if not readme.exists():
                 readme.write_text(SKILLS_README)
-            subprocess.run(["open", str(skills.USER)])
+            plat.open_folder(skills.USER)
             return self._json({"ok": True})
         if p == "/api/cards/revised":
             flashcards.mark_revised(body["path"], int(body["page"]))
@@ -799,9 +795,7 @@ def watch_parent():
         return
     while True:
         time.sleep(3)
-        try:
-            os.kill(pid, 0)
-        except OSError:
+        if not plat.process_alive(pid):
             shutdown()
 
 
@@ -817,6 +811,10 @@ def shutdown(*_):
 
 def main():
     import signal
+    import sys
+    if plat.IS_WIN and not sys.flags.utf8_mode:
+        # Files and CLI output are UTF-8; Windows' default code page would garble (or fail on) anything else.
+        raise SystemExit(subprocess.call([sys.executable, "-X", "utf8", *sys.argv]))
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     config.ensure_library()  # a new install keeps its slides in SlideMate's own folder, so setup never asks

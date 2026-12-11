@@ -12,6 +12,49 @@ const store = {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icon = (id, cls = '') => `<svg class="${cls}"><use href="#i-${id}"/></svg>`;
 
+// ---------- Windows ----------
+// The UI is written for the Mac app. On Windows the words for the same things differ, AirDrop isn't there, and
+// "Send to iPad" becomes copying the slide. Labels are swapped as they appear (anywhere but chats, notes and slides).
+const IS_WIN = /Windows/.test(navigator.userAgent);
+const NOT_ON_WINDOWS = new Set(['antigravity', 'grok']);  // their CLIs have no Windows installer yet
+const offered = (id) => !(IS_WIN && NOT_ON_WINDOWS.has(id) && !sysStatus?.providers?.[id]?.installed);
+const WIN_WORDS = [
+  ['Send slide to iPad', 'Copy slide'], ['Send to iPad', 'Copy slide'], ['send to iPad', 'copy slide'],
+  ['Screenshots sent to iPad', 'Copied slides'], ['Show notes in Finder', 'Show notes in File Explorer'],
+  ['Show in Finder', 'Show in File Explorer'], ['in Finder', 'in File Explorer'], ['Finder', 'File Explorer'],
+  ['the Trash', 'the Recycle Bin'], ['Move to Trash', 'Move to Recycle Bin'], ['Terminal window', 'PowerShell window'],
+  ['in Terminal instead', 'in PowerShell instead'], ['In Terminal', 'In PowerShell'], ['On this Mac', 'On this PC'],
+  ['on this Mac', 'on this PC'], ['this Mac', 'this PC'], ['your Mac', 'your PC'], ['any Mac', 'any computer'],
+  ['paste it on iPad via Universal Clipboard', 'paste it into your notes app'],
+];
+const KEEP_WORDING = '#messages, #notesPane, #cardsPane, #viewer, textarea, input, [contenteditable], .msg';
+function winWords(text) {
+  for (const [a, b] of WIN_WORDS) if (text.includes(a)) text = text.split(a).join(b);
+  return text;
+}
+function winLocalize(root) {
+  if (root.nodeType === 3) {
+    if (!root.parentElement?.closest(KEEP_WORDING)) { const t = winWords(root.nodeValue); if (t !== root.nodeValue) root.nodeValue = t; }
+    return;
+  }
+  if (root.nodeType !== 1 || root.closest(KEEP_WORDING)) return;
+  for (const attr of ['title', 'placeholder', 'aria-label']) {
+    const v = root.getAttribute(attr);
+    if (v) { const t = winWords(v); if (t !== v) root.setAttribute(attr, t); }
+  }
+  for (const c of root.childNodes) winLocalize(c);
+}
+if (IS_WIN) {
+  document.documentElement.classList.add('win');
+  winLocalize(document.body);
+  new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === 'characterData') winLocalize(m.target);
+      else m.addedNodes.forEach(winLocalize);
+    }
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
+}
+
 const state = {
   pdf: null, path: null, name: '', pages: [], current: 1, scale: null, fit: true,
   chats: {},   // path -> [{role, text, slide, ts, snip, image}]
@@ -291,8 +334,8 @@ libMenu.addEventListener('click', async (e) => {
   const path = libMenu.dataset.path;
   libMenu.hidden = true;
   const kind = libMenu.dataset.kind, act = b.dataset.lib;
-  const name = kind === 'course' ? (lib.items.find((i) => i.courseDir === path)?.courseName || path.split('/').pop())
-    : (lib.items.find((i) => i.path === path)?.title || path.split('/').pop());
+  const name = kind === 'course' ? (lib.items.find((i) => i.courseDir === path)?.courseName || path.split(/[\\/]/).pop())
+    : (lib.items.find((i) => i.path === path)?.title || path.split(/[\\/]/).pop());
   const manage = async (action, extra = {}) => {
     const r = await post('/api/library/manage', { target: path, action, ...extra });
     if (r.error) toast(r.error, true);
@@ -339,7 +382,7 @@ async function openPdf(path, page) {
     state.pdf = doc; state.path = path;
     find.reset(); $('#findBar').hidden = true;
     const item = lib.items.find((i) => i.path === path);
-    state.name = item?.title || path.split('/').pop().replace(/\.pdf$/i, '');
+    state.name = item?.title || path.split(/[\\/]/).pop().replace(/\.pdf$/i, '');
     document.body.classList.add('has-doc');
     $('#docTools').hidden = false;
     const crumb = item && item.course !== 'Unsorted' ? `<span class="crumb">${esc(shortCourse(item.courseName))} / ${esc(item.category || '')} / </span>` : '';
@@ -586,12 +629,14 @@ async function renderImage(n, { width = 2400, crop = null, type = 'image/png', q
 let cfg = {};
 async function sendToIpad(dataUrl, label) {
   // Finding the iPad can take several seconds, so keep this up until the server answers.
-  const pending = toast(cfg.airdrop ? 'Looking for your iPad…' : 'Sending to iPad…', false, 40000);
+  const pending = toast(IS_WIN ? 'Copying…' : cfg.airdrop ? 'Looking for your iPad…' : 'Sending to iPad…', false, 40000);
   try {
     const r = await post('/api/send', { image: dataUrl, name: label }).finally(() => pending.remove());
     const ad = r.airdrop;
     const clip = r.clipboard ? ' Also on your clipboard.' : '';
-    if (!ad) toast('Copied.' + clip);
+    if (IS_WIN) toast(r.clipboard ? 'Copied: paste it into your notes app. (Also saved in Pictures\\SlideMate.)'
+      : 'Saved in Pictures\\SlideMate (copying to the clipboard didn’t work).', !r.clipboard);
+    else if (!ad) toast('Copied.' + clip);
     else if (ad.state === 'clicked') {
       toast(`AirDropping to ${ad.device} ✓` + (ad.renamed ? ` (saved that spelling of its name in Settings)` : '') + clip);
       if (ad.renamed) cfg.ipad_name = ad.device;
@@ -689,7 +734,7 @@ snipMenu.addEventListener('click', async (e) => {
 // The chat isn't a PDF we can re-render, so a chat snip is a screenshot of that part of the window, taken by the Mac app.
 async function snapshotRegion(x, y, w, h) {
   const native = window.webkit?.messageHandlers?.slidemate;
-  if (!native) { toast('Snipping the chat works in the SlideMate app', true); return null; }
+  if (!native) { toast(IS_WIN ? 'Snipping the chat works on a Mac for now: snip the slide instead' : 'Snipping the chat works in the SlideMate app', true); return null; }
   await new Promise((ok) => setTimeout(ok, 60));  // let the snip overlay disappear first (the app waits for the repaint)
   const img = await new Promise((done) => {
     const timer = setTimeout(() => done(null), 8000);
@@ -1654,12 +1699,12 @@ function renderProviders() {
   const typing = [...document.querySelectorAll('#providerCards [data-code-for]')].map((i) => [i.dataset.codeFor, i.value, i === document.activeElement]);
   $('#providerCards').innerHTML = free
     ? card('codex', 'ChatGPT', 'Works with a free ChatGPT account. Install it, sign in once in your browser, and you’re set.', 'Free')
-      + `<div class="plan-more">Paying for Claude, Gemini, Cursor or Grok? <button type="button" data-plan="paid">Use your paid plan instead</button></div>`
+      + `<div class="plan-more">Paying for ${IS_WIN ? 'Claude or Cursor' : 'Claude, Gemini, Cursor or Grok'}? <button type="button" data-plan="paid">Use your paid plan instead</button></div>`
     : card('codex', 'ChatGPT', 'A free or paid ChatGPT account.', 'Free')
       + card('claude', 'Claude', 'Needs Claude Pro or Max. Reads slides best.', 'Paid plan')
-      + card('antigravity', 'Gemini', 'Needs a Google AI plan. Gemini, plus Claude and GPT-OSS models.', 'Paid plan')
+      + (offered('antigravity') ? card('antigravity', 'Gemini', 'Needs a Google AI plan. Gemini, plus Claude and GPT-OSS models.', 'Paid plan') : '')
       + card('cursor', 'Cursor', 'Needs Cursor Pro, with any model Cursor offers.', 'Paid plan')
-      + card('grok', 'Grok', 'Needs SuperGrok.', 'Paid plan')
+      + (offered('grok') ? card('grok', 'Grok', 'Needs SuperGrok.', 'Paid plan') : '')
       + card('ollama', 'On this Mac (Ollama)', 'Runs offline on your Mac. Simpler answers; needs 16 GB of memory or more.', 'Advanced');
   const pdfHint = draft.provider !== 'claude' && sysStatus && !sysStatus.pdftools
     ? `<div class="set-label" style="grid-column:1/-1"><span>${PROVIDER_NAMES[draft.provider]} reads slides as text, which needs poppler: <code>brew install poppler</code></span></div>` : '';
@@ -1832,11 +1877,13 @@ async function watchUni() {
 }
 function renderRecTools() {
   const t = toolsSt.parakeet || {};
-  const [text, badge, ok, btn] = !t.supported ? ['Recording needs a Mac with Apple Silicon (M1 or later). Importing a transcript works on any Mac.', 'Not available', false, '']
-    : t.installed ? ['Parakeet runs on this Mac, so audio never leaves your computer.', '✓ Ready', true, '']
+  const whisper = t.engine === 'whisper';
+  const [text, badge, ok, btn] = !t.supported ? [whisper || IS_WIN ? 'Recording needs a 64-bit Intel or AMD PC. Importing a transcript works on any PC.'
+      : 'Recording needs a Mac with Apple Silicon (M1 or later). Importing a transcript works on any Mac.', 'Not available', false, '']
+    : t.installed ? [(whisper ? 'Whisper' : 'Parakeet') + ' runs on this Mac, so audio never leaves your computer.', '✓ Ready', true, '']
     : t.state === 'running' ? [esc(t.step || 'Installing…') + ' You can keep studying while it downloads.', 'Installing…', false, '']
     : t.state === 'failed' ? [esc(t.error || 'The install failed.'), 'Not installed', false, 'Try again']
-    : ['SlideMate downloads it for you (about 3 GB, once).', 'Not installed', false, 'Install'];
+    : [`SlideMate downloads it for you (about ${whisper ? '1' : '3'} GB, once).`, 'Not installed', false, 'Install'];
   $('#recStatus').innerHTML = text;
   $('#recBadge').textContent = badge;
   $('#recBadge').className = 'pill-status ' + (ok ? 'ok' : t.state === 'running' ? '' : 'bad');
@@ -2389,7 +2436,8 @@ async function startRecording() {
   try {
     const t = (await (await api('/api/tools')).json()).parakeet || {};
     if (!t.installed) {
-      const why = !t.supported ? "Speech-to-text needs a Mac with Apple Silicon, so this recording can't be turned into notes on this Mac."
+      const why = !t.supported ? (IS_WIN ? "Speech-to-text needs a 64-bit Intel or AMD PC, so this recording can't be turned into notes on this PC."
+        : "Speech-to-text needs a Mac with Apple Silicon, so this recording can't be turned into notes on this Mac.")
         : t.state === 'running' ? `Speech-to-text is still downloading (${t.step || 'installing'}).`
         : "Speech-to-text isn't installed yet (Settings → Lecture recording).";
       if (!confirm(`${why}\n\nRecord anyway? The audio is saved, and you can press "Try again" on the lecture to write notes once it's ready.`)) return;
@@ -3544,8 +3592,8 @@ function aiTile(t) {
     <b>${esc(t.name)}</b><span class="what">${esc(t.what)}</span></button>`;
 }
 function renderAITiles() {
-  $('#obAI').innerHTML = AI_TILES.map(aiTile).join('');
-  $('#obAIMore').innerHTML = AI_MORE.map(aiTile).join('');
+  $('#obAI').innerHTML = AI_TILES.filter((t) => offered(t.id)).map(aiTile).join('');
+  $('#obAIMore').innerHTML = AI_MORE.filter((t) => offered(t.id)).map(aiTile).join('');
   renderAIFlow();
 }
 function renderAIFlow() {

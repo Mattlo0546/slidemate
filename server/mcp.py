@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 import config
+import plat
 
 PROTOCOL = "2025-06-18"
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
@@ -187,7 +188,10 @@ class Client:
             raise MCPError("Only local (command-based) servers can be called directly.")
         self.timeout = timeout
         env = {**config.ENV, **(spec.get("env") or {})}
-        self.proc = subprocess.Popen([spec["command"], *spec.get("args", [])], stdin=subprocess.PIPE,
+        cmd = spec["command"]
+        if plat.IS_WIN:  # "npx" is npx.cmd: Windows only finds it given the full name
+            cmd = config.which(cmd) or cmd
+        self.proc = subprocess.Popen([cmd, *spec.get("args", [])], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=env,
                                      cwd=spec.get("cwd") or str(config.WORK))
         self.msgs = queue.Queue()
@@ -468,7 +472,7 @@ def discover():
     """MCP servers already configured in Claude Desktop, Claude Code, Codex, Cursor, Grok and Antigravity."""
     found = {}
     sources = [
-        ("Claude Desktop", _from_json("~/Library/Application Support/Claude/claude_desktop_config.json")),
+        ("Claude Desktop", _from_json(str(plat.claude_desktop_config()))),
         ("Claude Code", _from_json("~/.claude.json")),
         ("Codex", _from_codex_toml("~/.codex/config.toml")),
         ("Cursor", _from_json("~/.cursor/mcp.json")),

@@ -1,5 +1,6 @@
 name: release
-# Push a tag like v0.1.0 → GitHub builds SlideMate.app (universal) and publishes it as a Release download.
+# Push a tag like v0.1.0 → GitHub builds SlideMate.app (universal) and the Windows installer, and publishes them as
+# Release downloads.
 on:
   push:
     tags: ["v*"]
@@ -50,3 +51,20 @@ jobs:
           cat .github/release-notes/installation.md >> "$NOTES"
           gh release create "$GITHUB_REF_NAME" dist/SlideMate-*-macOS.zip dist/SlideMate-*-macOS.dmg \
             --title "SlideMate ${GITHUB_REF_NAME}" --notes-file "$NOTES" --generate-notes
+
+  windows:
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version from tag
+        shell: bash
+        run: echo "${GITHUB_REF_NAME#v}" > VERSION
+      - name: Build the installer
+        shell: powershell
+        run: .\scripts\build-windows.ps1
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "$GITHUB_REF_NAME" dist/SlideMate-*-Windows-Setup.exe

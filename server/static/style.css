@@ -842,3 +842,6 @@ button.big { padding: 9px 22px; font-size: 14px; border-radius: 12px; }
 #vizBig .box { position: relative; width: min(1100px, 100%); max-height: 100%; overflow: auto; background: var(--raise); border-radius: 14px; box-shadow: var(--shadow); padding: 28px 16px 16px; }
 #vizBig iframe { display: block; width: 100%; height: 70vh; border: 0; }
 #vizBig .close { position: absolute; top: 4px; right: 6px; }
+
+/* Windows: no AirDrop (see IS_WIN in app.js) */
+.win .mac-only { display: none !important; }

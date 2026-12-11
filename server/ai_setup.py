@@ -8,15 +8,14 @@ because some only behave interactively, and SlideMate reads what it prints:
   - a "paste the code" prompt (Claude), answered from a field in the app
   - a menu (Antigravity asks how to sign in), answered with its first choice, Google
 The job finishes when the provider's own status check says it's signed in.
+
+On Windows there is no pseudo-terminal: installs run the vendors' PowerShell installers, and sign-in opens the CLI's
+login in a small console window of its own (where Claude's "paste the code" prompt is answered directly).
 """
 import json
 import os
-import platform
-import pty
 import re
-import select
 import shutil
-import signal
 import subprocess
 import tarfile
 import tempfile
@@ -26,7 +25,12 @@ import urllib.request
 from pathlib import Path
 
 import config
+import plat
 import providers
+
+if not plat.IS_WIN:
+    import pty
+    import select
 
 CURL_INSTALL = providers.CURL_INSTALL
 LOGIN_CMD = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "cursor": ["cursor-agent", "login"],
@@ -45,7 +49,7 @@ def _new_job():
 
 
 def status():
-    return {n: {k: v for k, v in j.items() if k not in ("proc", "fd", "thread", "out", "answered", "opened")}
+    return {n: {k: v for k, v in j.items() if k not in ("proc", "fd", "thread", "out", "answered", "opened", "console")}
             for n, j in _jobs.items()}
 
 
@@ -53,6 +57,8 @@ def start(name):
     """Install (if needed) and sign in, in the background. Returns the job."""
     if name not in providers.PROVIDERS:
         return {"state": "failed", "error": "Unknown AI"}
+    if not providers.available(name):
+        return {"state": "failed", "error": f"{PROVIDER_LABELS.get(name, name)} isn't available on Windows yet."}
     with _lock:
         job = _jobs.get(name)
         if job and job["state"] in ("installing", "signing_in"):
@@ -84,10 +90,10 @@ def submit_code(name, code):
 def _stop(job):
     p = job.get("proc")
     if p and p.poll() is None:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except Exception:
-            p.terminate()
+        if job.get("console"):
+            pass  # a sign-in window the user is looking at: they close it
+        else:
+            plat.kill_tree(p)
     if job.get("fd") is not None:
         try:
             os.close(job["fd"])
@@ -133,6 +139,13 @@ PROVIDER_LABELS = {"claude": "Claude", "codex": "ChatGPT", "cursor": "Cursor", "
 # ------------------------------------------------------------------ install
 
 
+def _ps(script, timeout=900):
+    p = plat.powershell("$ProgressPreference = 'SilentlyContinue'; " + script, {"Path": config.ENV["PATH"]}, timeout)
+    if p.returncode:
+        tail = " ".join((p.stderr or p.stdout).strip().splitlines()[-2:])
+        raise RuntimeError(f"The install didn't finish. {tail}"[:400])
+
+
 def _sh(script, timeout=900):
     p = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=timeout,
                        env={**config.ENV, "NONINTERACTIVE": "1"}, stdin=subprocess.DEVNULL)
@@ -141,16 +154,10 @@ def _sh(script, timeout=900):
         raise RuntimeError(f"The install didn't finish. {tail}"[:400])
 
 
-def _arch():
-    try:
-        arm = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True).stdout.strip() == "1"
-    except Exception:
-        arm = platform.machine() == "arm64"
-    return "aarch64" if arm else "x86_64"
-
-
 def _install(name, step):
-    if name in CURL_INSTALL:
+    if plat.IS_WIN and name in providers.WIN_INSTALL:
+        _ps(providers.WIN_INSTALL[name])
+    elif name in CURL_INSTALL and not plat.IS_WIN:
         _sh(f"curl -fsSL {CURL_INSTALL[name]} | bash")
     elif name == "codex":
         _install_codex(step)
@@ -160,10 +167,14 @@ def _install(name, step):
 
 def _install_codex(step):
     """Codex's own release binary into SlideMate's tools folder (no Homebrew or npm)."""
-    arch = _arch()
-    url = f"https://github.com/openai/codex/releases/latest/download/codex-{arch}-apple-darwin.tar.gz"
     bin_dir = config.TOOLS / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
+    if plat.IS_WIN:  # a plain .exe
+        tmp = bin_dir / "codex.exe.part"
+        urllib.request.urlretrieve(f"https://github.com/openai/codex/releases/latest/download/codex-{plat.target()}.exe", tmp)
+        tmp.replace(bin_dir / "codex.exe")
+        return
+    url = f"https://github.com/openai/codex/releases/latest/download/codex-{plat.target()}.tar.gz"
     with tempfile.TemporaryDirectory(dir=config.TOOLS) as tmp:
         tgz = Path(tmp) / "codex.tar.gz"
         urllib.request.urlretrieve(url, tgz)
@@ -177,6 +188,14 @@ def _install_codex(step):
 
 
 def _install_ollama(step):
+    if plat.IS_WIN:  # Ollama's own installer (per-user, no admin), run without its wizard
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "OllamaSetup.exe"
+            step("Downloading Ollama…")
+            urllib.request.urlretrieve("https://ollama.com/download/OllamaSetup.exe", exe)
+            step("Installing Ollama…")
+            subprocess.run([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=900)
+        return
     apps = Path("/Applications")
     if not os.access(apps, os.W_OK):
         apps = config.HOME / "Applications"
@@ -197,7 +216,14 @@ def _ollama_ready(step):
         except Exception:
             return False
     if not up():
-        subprocess.run(["open", "-g", "-a", "Ollama"], capture_output=True)
+        if plat.IS_WIN:
+            app = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe"
+            if app.exists():
+                subprocess.Popen([str(app)])
+            elif providers.PROVIDERS["ollama"].bin():
+                subprocess.Popen([providers.PROVIDERS["ollama"].bin(), "serve"])
+        else:
+            subprocess.run(["open", "-g", "-a", "Ollama"], capture_output=True)
         for _ in range(40):
             if up():
                 break
@@ -221,9 +247,31 @@ def _ollama_ready(step):
 # ------------------------------------------------------------------ sign-in
 
 
+def _sign_in_console(name, job, cmd):
+    """Windows: the CLI's login in a console window of its own. Done when the status check says signed in."""
+    env = {**config.ENV}
+    env.pop("BROWSER", None)
+    proc = subprocess.Popen(cmd, env=env, cwd=str(config.WORK), creationflags=plat.NEW_CONSOLE)
+    job.update(proc=proc, console=True, step="Finish signing in: follow the window that opened")
+    t0 = time.time()
+    while job is _jobs.get(name):
+        if time.time() - t0 > SIGN_IN_TIMEOUT:
+            raise RuntimeError("Sign-in timed out. Try again.")
+        time.sleep(3)
+        if _ready(name):
+            if proc.poll() is None:
+                time.sleep(2)  # let it print "signed in" before the window goes
+                plat.kill_tree(proc)
+            return
+        if proc.poll() is not None and not _ready(name):
+            raise RuntimeError("Sign-in didn't finish. Try again.")
+
+
 def _sign_in(name, job):
     cmd = list(LOGIN_CMD[name])
     cmd[0] = providers.PROVIDERS[name].bin() or cmd[0]
+    if plat.IS_WIN:
+        return _sign_in_console(name, job, cmd)
     env = {**config.ENV, "TERM": "xterm-256color", "COLUMNS": "200", "LINES": "50"}
     env.pop("BROWSER", None)
     master, slave = pty.openpty()
@@ -271,7 +319,7 @@ def _react(job, new):
         # Some CLIs open the browser themselves ("Opening browser", "If your browser didn't open"); the others
         # only print the link, so open it for them.
         if not re.search(r"opening (your )?browser|browser (did not|didn't) open|if the browser", low):
-            subprocess.Popen(["open", job["url"]])
+            plat.open_url(job["url"])
         job["step"] = "Sign in in your browser…"
     m = re.search(r"user_code=([A-Z0-9-]{4,})", out) or re.search(r"(?:confirm|enter) this code[^\n]*\n\s*([A-Z0-9]{3,}-[A-Z0-9]{3,})", out, re.I)
     if m:

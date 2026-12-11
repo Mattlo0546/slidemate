@@ -157,7 +157,7 @@ def save_classroom_secret(text):
 
 
 def _server_spec(kind, base):
-    spec = {"command": str(tools.BIN / tools.PACKAGES[kind]["exe"]), "args": ["serve"], "tutor": True}
+    spec = {"command": str(tools.bin_exe(tools.PACKAGES[kind]["exe"])), "args": ["serve"], "tutor": True}
     if KINDS[kind]["env"]:
         spec["env"] = {KINDS[kind]["env"]: base}
     elif kind == "classroom" and config.roots():

@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 
 import config
+import plat
 import providers
 
 LIB_PATH = config.DATA / "library.json"
@@ -44,7 +45,7 @@ def split_course(name):
 
 
 def week_of(rel):
-    m = re.search(r"(?:^|[/\s_-])(?:week|wk|w)\s*0*(\d{1,2})(?:\D|$)", str(rel), re.I)
+    m = re.search(r"(?:^|[/\\\s_-])(?:week|wk|w)\s*0*(\d{1,2})(?:\D|$)", str(rel), re.I)
     return int(m.group(1)) if m else None
 
 
@@ -489,12 +490,8 @@ def _inside_library(path):
 
 
 def move_to_trash(path):
-    """Move to the macOS Trash (recoverable), via NSFileManager so no Finder permission is needed."""
-    script = ('ObjC.import("Foundation");'
-              f'var u=$.NSURL.fileURLWithPath({json.dumps(str(path))});'
-              'var e=Ref();$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(u,null,e);')
-    r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=30)
-    return not Path(path).exists(), r.stderr.strip()
+    """Move to the Trash / Recycle Bin (recoverable)."""
+    return plat.move_to_trash(path)
 
 
 def manage(target, action, title=None):

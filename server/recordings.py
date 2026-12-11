@@ -20,6 +20,8 @@ from pathlib import Path
 import config
 import lecture
 import library as lib
+import plat
+import tools
 
 STATE = config.DATA / "recordings.json"     # recording id -> what happened to it
 CACHE = config.DATA / "recordings-cache"    # transcripts already fetched (so re-checks don't fetch them again)
@@ -98,6 +100,8 @@ function run(argv) {
 
 
 def _pdfkit(path, what="text"):
+    if not plat.IS_MAC:  # Windows: pypdf (bundled with the app), through plat
+        return str(plat.pdf_page_count(path, config.which)) if what == "pages" else plat.pdf_text(path, config.which, False)
     try:
         return subprocess.run(["osascript", "-l", "JavaScript", "-e", _PDFKIT, path, what], capture_output=True,
                               text=True, timeout=120).stdout
@@ -253,7 +257,8 @@ def transcript(server, tool, rec):
     if d.get("sentences"):
         sents, source = d["sentences"], d.get("source") or "captions"
     elif d.get("media_url"):
-        sents, source = transcribe_url(d["media_url"], d.get("media_headers") or {}), "Parakeet"
+        sents, source = transcribe_url(d["media_url"], d.get("media_headers") or {}), \
+            "Whisper" if plat.IS_WIN else "Parakeet"
     else:
         raise RuntimeError("the connection returned no transcript")
     out = {"sentences": sents, "source": source}
@@ -263,7 +268,7 @@ def transcript(server, tool, rec):
 
 
 def transcribe_url(url, headers):
-    if not config.which("parakeet-mlx"):
+    if not tools.speech_exe():
         raise RuntimeError("this recording has no captions, and speech-to-text isn't installed (Settings → "
                            "Lecture recording)")
     work = config.DATA / "work" / f"rec-{uuid.uuid4().hex[:6]}"

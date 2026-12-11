@@ -8,4 +8,6 @@
 
 **Start Here.html** beside the app has the same steps and troubleshooting help, available offline. [Full first-launch walkthrough →](https://github.com/Mattlo0546/slidemate/blob/main/docs/getting-started.md#first-launch)
 
-Already using SlideMate? Choose **SlideMate → Check for Updates…** in the app.
+**On Windows 10 or 11:** download **SlideMate-…-Windows-Setup.exe** and run it (no administrator password needed). If SmartScreen says it protected your PC, choose **More info → Run anyway**. Open **SlideMate** from the Start menu.
+
+Already using SlideMate? Choose **SlideMate → Check for Updates…** in the app. On Windows, SlideMate offers new versions by itself.

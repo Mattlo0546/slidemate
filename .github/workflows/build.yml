@@ -7,6 +7,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Python syntax (3.9+ stdlib only)
         run: python3 -m py_compile server/*.py
+      - name: Tests
+        run: python3 -m unittest discover -s tests -v
       - name: UI scripts parse
         run: cp server/static/app.js "$RUNNER_TEMP/app.mjs" && node --check "$RUNNER_TEMP/app.mjs"
       - name: Build SlideMate.app
@@ -15,3 +17,63 @@ jobs:
         run: |
           SLIDEMATE_DATA=$RUNNER_TEMP/sm SLIDEMATE_PORT=8799 python3 server/server.py &
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:8799/api/health && exit 0; sleep 0.5; done; exit 1
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Tests (with pypdf, as the Windows app bundles it)
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python -m pip install --disable-pip-version-check pypdf==7.3.1
+          python -m py_compile (Get-ChildItem server\*.py) windows\launcher.pyw
+          python -m unittest discover -s tests -v
+      - name: Scripts are ASCII and parse in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem scripts\*.ps1) {
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            foreach ($e in $errors) { Write-Host "::error file=$($f.Name),line=$($e.Extent.StartLineNumber)::$($e.Message)"; $bad++ }
+            if ([System.IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -gt 127 }) { Write-Host "::error file=$($f.Name)::non-ASCII"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Build the installer
+        shell: powershell
+        run: .\scripts\build-windows.ps1
+      - name: Install, start the installed server, uninstall
+        shell: powershell
+        env:
+          SLIDEMATE_PORT: "8799"
+        run: |
+          $env:SLIDEMATE_DATA = Join-Path $env:RUNNER_TEMP 'sm-data'
+          $setup = Get-ChildItem dist\SlideMate-*-Windows-Setup.exe | Select-Object -First 1
+          Start-Process -Wait -FilePath $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOLAUNCH'
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\SlideMate'
+          foreach ($f in 'python\pythonw.exe', 'launcher.pyw', 'server\server.py', 'VERSION') {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "missing after install: $f" }
+          }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'SlideMate.lnk'))) { throw 'no Start menu shortcut' }
+          if (-not (Test-Path 'HKCU:\Software\Classes\SlideMate.PDF\shell\open\command')) { throw 'no Open with entry for PDFs' }
+          & (Join-Path $app 'python\python.exe') (Join-Path $app 'launcher.pyw') --info
+          & (Join-Path $app 'python\python.exe') (Join-Path $app 'launcher.pyw') --server-only
+          if ($LASTEXITCODE) { Get-Content (Join-Path $env:SLIDEMATE_DATA 'server.log') -ErrorAction SilentlyContinue; exit 1 }
+          $st = Invoke-RestMethod -Uri http://127.0.0.1:8799/api/status -Headers @{ 'X-SlideMate' = '1' }
+          if ($st.platform -ne 'windows') { throw "platform: $($st.platform)" }
+          if (-not $st.pdftools) { throw 'the bundled pypdf is missing' }
+          $tools = Invoke-RestMethod -Uri http://127.0.0.1:8799/api/tools -Headers @{ 'X-SlideMate' = '1' }
+          if ($tools.parakeet.engine -ne 'whisper' -or -not $tools.parakeet.supported) { throw 'speech-to-text should be Whisper and supported' }
+          Get-Content (Join-Path $env:SLIDEMATE_DATA 'server.log')
+          Start-Process -Wait -FilePath (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          Start-Sleep 3
+          if (Test-Path (Join-Path $app 'server')) { throw 'the uninstaller left files behind' }
+          if (Test-Path 'HKCU:\Software\Classes\SlideMate.PDF') { throw 'the uninstaller left the PDF entry' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SlideMate-Windows-Setup
+          path: dist/*.exe

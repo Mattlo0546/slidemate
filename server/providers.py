@@ -25,6 +25,7 @@ from pathlib import Path
 
 import config
 import mcp
+import plat
 
 TUTOR_PROMPT = """You are a patient, sharp university tutor built into the student's slide viewer.
 You have the ENTIRE lecture deck. With each question you also get an image of the slide the student is
@@ -190,33 +191,19 @@ def catalogue(everything=False):
 
 
 def page_count(pdf):
-    try:
-        out = subprocess.run([config.which("pdfinfo") or "pdfinfo", str(pdf)], capture_output=True, text=True,
-                             timeout=20, env=config.ENV).stdout
-        m = re.search(r"Pages:\s+(\d+)", out)
-        return int(m.group(1)) if m else 0
-    except Exception:
-        return 0
+    return plat.pdf_page_count(pdf, config.which)
 
 
 def deck_text(pdf, limit=400_000):
     """Text of every slide, marked with slide numbers."""
-    try:
-        text = subprocess.run([config.which("pdftotext") or "pdftotext", "-layout", str(pdf), "-"],
-                              capture_output=True, text=True, timeout=120, env=config.ENV).stdout
-    except Exception:
-        return ""
+    text = plat.pdf_text(pdf, config.which, layout=True)
     body = "\n\n".join(f"=== Slide {i + 1} ===\n{t.strip()}" for i, t in enumerate(text.split("\f")) if t.strip())
     return body[:limit]
 
 
 def first_page_text(pdf, n=500):
-    try:
-        t = subprocess.run([config.which("pdftotext") or "pdftotext", "-l", "1", str(pdf), "-"],
-                           capture_output=True, text=True, timeout=20, env=config.ENV).stdout
-        return re.sub(r"\s+", " ", t).strip()[:n]
-    except Exception:
-        return ""
+    t = plat.pdf_text(pdf, config.which, layout=False, last_page=1)
+    return re.sub(r"\s+", " ", t).strip()[:n]
 
 
 def _json_from(text):
@@ -240,7 +227,7 @@ class Claude:
     def status(self):
         b = self.bin()
         st = {"provider": self.name, "installed": bool(b), "logged_in": False,
-              "install": "curl -fsSL https://claude.ai/install.sh | bash", "login": "claude auth login"}
+              "install": install_hint("claude", "curl -fsSL https://claude.ai/install.sh | bash"), "login": "claude auth login"}
         if b:
             try:
                 out = subprocess.run([b, "auth", "status"], capture_output=True, text=True, timeout=20, env=config.ENV).stdout
@@ -327,7 +314,7 @@ class ClaudeSession:
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
             try:
-                self.proc.kill()
+                plat.kill_tree(self.proc) if plat.IS_WIN else self.proc.kill()  # Windows: its MCP servers too
             except Exception:
                 pass
         self.proc = None
@@ -493,7 +480,7 @@ class Codex:
     def status(self):
         b = self.bin()
         st = {"provider": self.name, "installed": bool(b), "logged_in": False,
-              "install": "brew install codex   (or: npm install -g @openai/codex)", "login": "codex login"}
+              "install": install_hint("codex", "brew install codex   (or: npm install -g @openai/codex)"), "login": "codex login"}
         if b:
             try:
                 p = subprocess.run([b, "login", "status"], capture_output=True, text=True, timeout=20, env=config.ENV)
@@ -599,7 +586,7 @@ class TurnSession:
         self.cancelled = True
         if self.proc is not None and self.proc.poll() is None:
             try:
-                self.proc.kill()
+                plat.kill_tree(self.proc) if plat.IS_WIN else self.proc.kill()  # Windows: its MCP servers too
             except Exception:
                 pass
 
@@ -802,7 +789,7 @@ class Cursor:
     def status(self):
         b = self.bin()
         st = {"provider": self.name, "installed": bool(b), "logged_in": False,
-              "install": "curl https://cursor.com/install -fsS | bash", "login": "cursor-agent login"}
+              "install": install_hint("cursor", "curl https://cursor.com/install -fsS | bash"), "login": "cursor-agent login"}
         if b:
             try:
                 p = subprocess.run([b, "status"], capture_output=True, text=True, timeout=30, env=config.ENV)
@@ -952,7 +939,7 @@ class Grok:
     def status(self):
         b = self.bin()
         st = {"provider": self.name, "installed": bool(b), "logged_in": False,
-              "install": "curl -fsSL https://x.ai/cli/install.sh | bash", "login": "grok login"}
+              "install": install_hint("grok", "curl -fsSL https://x.ai/cli/install.sh | bash"), "login": "grok login"}
         if b:
             try:
                 p = subprocess.run([b, "models"], capture_output=True, text=True, timeout=30, env=self.env())
@@ -1143,7 +1130,7 @@ class Antigravity:
     def status(self):
         b = self.bin()
         st = {"provider": self.name, "installed": bool(b), "logged_in": False,
-              "install": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+              "install": install_hint("antigravity", "curl -fsSL https://antigravity.google/cli/install.sh | bash"),
               "login": "agy   (then sign in with Google)"}
         if b:
             st["logged_in"], _ = _agy_models_run()  # only works signed in, and refreshes the model list
@@ -1356,11 +1343,11 @@ class Ollama:
     @staticmethod
     def bin():
         app = "/Applications/Ollama.app/Contents/Resources/ollama"
-        return config.which("ollama") or (app if os.path.exists(app) else None)
+        return config.which("ollama") or (app if plat.IS_MAC and os.path.exists(app) else None)
 
     def status(self):
         st = {"provider": self.name, "installed": bool(self.bin()), "logged_in": False,
-              "install": "brew install --cask ollama-app   (or download it from ollama.com)",
+              "install": install_hint("ollama", "brew install --cask ollama-app   (or download it from ollama.com)"),
               "login": f"ollama pull {OLLAMA_SUGGESTED}"}
         try:
             _ollama_json("/api/version", timeout=3)
@@ -1535,6 +1522,22 @@ CURL_INSTALL = {"claude": "https://claude.ai/install.sh", "cursor": "https://cur
                 "grok": "https://x.ai/cli/install.sh", "antigravity": "https://antigravity.google/cli/install.sh"}
 
 
+# Windows: each vendor's PowerShell installer (Grok and Antigravity don't have one yet).
+WIN_INSTALL = {"claude": "irm https://claude.ai/install.ps1 | iex",
+               "cursor": "irm 'https://cursor.com/install?win32=true' | iex"}
+WIN_HINT = {**WIN_INSTALL, "codex": "npm install -g @openai/codex", "ollama": "winget install Ollama.Ollama"}
+NOT_ON_WINDOWS = {"grok", "antigravity"}
+
+
+def install_hint(name, mac):
+    return WIN_HINT.get(name, "Not available on Windows yet") if plat.IS_WIN else mac
+
+
+def available(name):
+    """Can this AI be set up on this computer? (Grok's and Antigravity's CLIs have no Windows installer yet.)"""
+    return not (plat.IS_WIN and name in NOT_ON_WINDOWS and not PROVIDERS[name].bin())
+
+
 def setup_script(name, install):
     """Shell steps that install (if asked) and sign in to a provider, for a Terminal window."""
     label = PROVIDERS[name].label
@@ -1570,8 +1573,10 @@ def setup_script(name, install):
 def open_setup_terminal(name, install=False):
     """Install and sign-in are interactive (browser sign-in, maybe a password), so they run in a Terminal window
     the user can see. SlideMate notices by itself when sign-in has finished."""
-    if name not in PROVIDERS or (not install and not PROVIDERS[name].bin()):
+    if name not in PROVIDERS or (not install and not PROVIDERS[name].bin()) or not available(name):
         return False
+    if plat.IS_WIN:
+        return _open_setup_powershell(name, install)
     path = config.DATA / "setup" / f"{name}-setup.command"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!/bin/bash\n"
@@ -1580,4 +1585,52 @@ def open_setup_terminal(name, install=False):
                     'echo; echo "✓ Done. You can close this window and go back to SlideMate."\n')
     path.chmod(0o755)
     subprocess.Popen(["open", "-a", "Terminal", str(path)])
+    return True
+
+
+def _ps_quote(text):
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def setup_script_windows(name, install):
+    """PowerShell steps that install (if asked) and sign in to a provider."""
+    label = PROVIDERS[name].label
+    stop = "if (-not $?) { Read-Host 'Something went wrong. Press Enter to close'; exit 1 }"
+    steps = [f"Write-Host 'Installing {label}...'"] if install else []
+    if install and name in WIN_INSTALL:
+        steps += [WIN_INSTALL[name], stop]
+    elif install and name == "codex":
+        url = f"https://github.com/openai/codex/releases/latest/download/codex-{plat.target()}.exe"
+        dest = config.TOOLS / "bin" / "codex.exe"
+        steps += [f"New-Item -ItemType Directory -Force -Path {_ps_quote(dest.parent)} | Out-Null",
+                  f"Invoke-WebRequest -UseBasicParsing -Uri {_ps_quote(url)} -OutFile {_ps_quote(dest)}", stop]
+    elif install and name == "ollama":
+        steps += ["$setup = Join-Path $env:TEMP 'OllamaSetup.exe'",
+                  "Invoke-WebRequest -UseBasicParsing -Uri 'https://ollama.com/download/OllamaSetup.exe' -OutFile $setup",
+                  stop, "Start-Process -Wait -FilePath $setup -ArgumentList '/SILENT'"]
+    if name in SIGN_IN:
+        say, cmd = SIGN_IN[name]
+        exe, *args = cmd.split()
+        steps += [f"Write-Host ''; Write-Host {_ps_quote('Signing in. ' + say)}",
+                  f"& {_ps_quote(PROVIDERS[name].bin() or exe)} {' '.join(args)}", stop]
+    elif name == "ollama":
+        steps += ["Write-Host ''; Write-Host 'Starting Ollama and downloading a model that can read slides (about 6 GB)...'",
+                  "$app = Join-Path $env:LOCALAPPDATA 'Programs\\Ollama\\ollama app.exe'",
+                  "if (-not (Get-Process ollama -ErrorAction SilentlyContinue) -and (Test-Path $app)) { Start-Process $app }",
+                  "for ($i = 0; $i -lt 30; $i++) { ollama list *> $null; if ($?) { break }; Start-Sleep 1 }",
+                  f"ollama pull {OLLAMA_SUGGESTED}", stop]
+    return steps
+
+
+def _open_setup_powershell(name, install):
+    path = config.DATA / "setup" / f"{name}-setup.ps1"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = [f"$env:Path = {_ps_quote(config.ENV['PATH'])}", "$ProgressPreference = 'SilentlyContinue'",
+            f"$Host.UI.RawUI.WindowTitle = {_ps_quote('SlideMate: set up ' + PROVIDERS[name].label)}",
+            *setup_script_windows(name, install),
+            "Write-Host ''; Write-Host 'Done. You can close this window and go back to SlideMate.'",
+            "Read-Host 'Press Enter to close'"]
+    path.write_text("\r\n".join(body) + "\r\n", encoding="utf-8-sig")  # BOM: Windows PowerShell 5.1 reads it as UTF-8
+    subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+                     creationflags=plat.NEW_CONSOLE, cwd=str(config.WORK))
     return True
